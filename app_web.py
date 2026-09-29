@@ -4,6 +4,7 @@ import io
 import os
 import base64
 import hashlib
+import re
 from datetime import datetime
 
 # --- KONFIGURASI HALAMAN ---
@@ -188,7 +189,7 @@ def jalankan_pipeline(mode, files_laporan, file_m_faskes, file_m_sdmk, file_m_ui
                             
                     if df_temp is not None and not df_temp.empty:
                         header_found = False
-                        if any("nama fasyankes" in str(c).lower() for c in df_temp.columns):
+                        if any("nama fasyankes" in re.sub(r'\s+', ' ', str(c).lower()) for c in df_temp.columns):
                             header_found = True
                         else:
                             for idx, row in df_temp.head(15).iterrows():
@@ -258,10 +259,23 @@ def jalankan_pipeline(mode, files_laporan, file_m_faskes, file_m_sdmk, file_m_ui
             df_master = df_master.rename(columns=r_master)
 
             if "Nama Fasyankes" in df_raw.columns and "Nama Fasyankes" in df_master.columns:
-                df_raw['_j'] = df_raw["Nama Fasyankes"].astype(str).str.strip().str.lower()
-                df_master['_j'] = df_master["Nama Fasyankes"].astype(str).str.strip().str.lower()
+                
+                # Fungsi pembersih ekstrem menggunakan Regex
+                def bersihkan_kunci_join(teks):
+                    if pd.isna(teks): return ""
+                    t = str(teks).lower()
+                    t = re.sub(r'[\xa0\r\n\t]+', ' ', t) # Menghapus spasi HTML dan baris baru
+                    t = re.sub(r'[^a-z0-9\s]', '', t)    # Menghapus seluruh tanda baca
+                    return re.sub(r'\s+', ' ', t).strip() # Menormalkan spasi ganda menjadi spasi tunggal
+
+                # Mengganti pembentukan _j bawaan dengan fungsi pembersih
+                df_raw['_j'] = df_raw["Nama Fasyankes"].apply(bersihkan_kunci_join)
+                df_master['_j'] = df_master["Nama Fasyankes"].apply(bersihkan_kunci_join)
+                
+                # Proses duplikasi dan penggabungan (merge) dipertahankan
                 df_master = df_master.drop_duplicates(subset=['_j'])
                 df_merged = pd.merge(df_raw, df_master, on="_j", how="left", suffixes=("", "_master")).drop(columns=['_j'])
+                
                 if "Nama Fasyankes_master" in df_merged.columns:
                     df_merged["Nama Fasyankes"] = df_merged["Nama Fasyankes_master"].fillna(df_merged["Nama Fasyankes"])
             else:
@@ -302,7 +316,8 @@ def jalankan_pipeline(mode, files_laporan, file_m_faskes, file_m_sdmk, file_m_ui
                 
                 clean_nama = ''.join([c for c in nama_val if c.isalpha()]).upper()
                 prefix = clean_nama[:4].ljust(4, 'X')
-                nik_val = str(row.get("NIK", "")).strip()
+                # Paksa NIK hanya berisi angka, abaikan spasi atau tanda hubung yang tidak sengaja terketik
+                nik_val = re.sub(r'[^0-9]', '', str(row.get("NIK", "")))
                 
                 raw_string = f"{nama_val}_{tgl_lhr_raw}_{nik_val}"
                 hash_code = hashlib.md5(raw_string.encode('utf-8')).hexdigest()[:6].upper()
@@ -318,10 +333,15 @@ def jalankan_pipeline(mode, files_laporan, file_m_faskes, file_m_sdmk, file_m_ui
             # TAHAP 5: PEMETAAN KOLOM
             def force_string(val):
                 if pd.isna(val) or val is None or str(val).lower() == 'nan': return None
-                val_str = str(val).strip()
+    
+                # Hapus whitespace tersembunyi (non-breaking space, newline, tab) dan normalkan
+                val_str = re.sub(r'[\xa0\r\n\t]+', ' ', str(val))
+                val_str = re.sub(r'\s+', ' ', val_str).strip()
+    
                 if val_str.endswith(".0"): val_str = val_str[:-2]
                 if val_str.startswith("="): val_str = "'" + val_str
-                return val_str
+    
+                return val_str if val_str else None
 
             map_cfg = {
                 "uid": ("UID", "Teks"), "kode_unit": ("Kode", "Teks"), "nama_unit": ("Nama Fasyankes", "Teks"), "nik": ("NIK", "Teks"),
